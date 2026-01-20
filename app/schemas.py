@@ -1,7 +1,6 @@
 from pydantic import BaseModel, Field, ConfigDict
 from datetime import datetime
 from typing import Optional, List
-from uuid import UUID
 
 
 # Auth
@@ -10,7 +9,7 @@ class LoginRequest(BaseModel):
     password: str
 
 class TokenResponse(BaseModel):
-    token: UUID
+    token: str 
 
 # User
 class UserBase(BaseModel):
@@ -31,6 +30,12 @@ class RoleResponse(BaseModel):
 class UserResponse(UserBase):
     id: int
     roles: List[RoleResponse] = []
+
+class PublicUserResponse(BaseModel):
+    id: int
+    username: str
+
+    model_config = ConfigDict(from_attributes=True)
 
 # Advertisement
 class AdvertisementBase(BaseModel):

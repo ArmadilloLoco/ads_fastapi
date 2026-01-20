@@ -3,8 +3,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload
 from sqlalchemy import select
 from typing import List, Optional
-from uuid import UUID
-from datetime import datetime, timedelta
 from . import models, schemas, database, auth
 
 
@@ -31,39 +29,20 @@ async def login(
     data: schemas.LoginRequest,
     db: AsyncSession = Depends(database.get_db)
 ):
-    user = await auth.authenticate_user(db, data.username, data.password)
-    if not user:
-        raise HTTPException(status_code=401, detail="Incorrect username or password")
-    token = await auth.create_token(db, user.id)
-    return {"token": token.token}
-
-def get_token_from_header(authorization: str = Header(...)) -> UUID:
-    if not authorization.startswith("Bearer "):
-        raise HTTPException(401, "Invalid token format")
-    try:
-        return UUID(authorization[7:])
-    except ValueError:
-        raise HTTPException(401, "Invalid token")
-
-async def get_optional_user(
-    authorization: Optional[str] = Header(None),
-    db: AsyncSession = Depends(database.get_db)
-) -> Optional[models.User]:
-    if not authorization:
-        return None
-    token_str = authorization[7:] if authorization.startswith("Bearer ") else authorization
-    try:
-        token_uuid = UUID(token_str)
-    except ValueError:
-        return None
-    cutoff = datetime.utcnow() - timedelta(seconds=auth.TOKEN_TTL)
+    # Загружаем пользователя с ролями
     result = await db.execute(
-        select(models.Token)
-        .where(models.Token.token == token_uuid, models.Token.creation_time >= cutoff)
-        .join(models.User)
+        select(models.User)
+        .options(joinedload(models.User.roles))
+        .where(models.User.username == data.username)
     )
-    db_token = result.scalar_one_or_none()
-    return db_token.user if db_token else None
+    user = result.unique().scalar_one_or_none()
+
+    if not user or not auth.verify_password(data.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Incorrect username or password")
+    
+    roles = [role.name for role in user.roles]
+    token = auth.create_jwt_token(user.id, roles)
+    return {"token": token}
 
 # USERS
 @app.post("/user", response_model=schemas.UserResponse, status_code=201)
@@ -104,17 +83,10 @@ async def create_user(
     db_user_with_roles = result.unique().scalar_one_or_none()
     return db_user_with_roles
 
-@app.get("/user/{user_id}", response_model=schemas.UserResponse)
-async def get_user(
-    user_id: int,
-    db: AsyncSession = Depends(database.get_db)
-):
-    result = await db.execute(
-        select(models.User)
-        .options(joinedload(models.User.roles))
-        .where(models.User.id == user_id)
-    )
-    user = result.unique().scalar_one_or_none()
+@app.get("/user/{user_id}", response_model=schemas.PublicUserResponse)
+async def get_user(user_id: int, db: AsyncSession = Depends(database.get_db)):
+    result = await db.execute(select(models.User).where(models.User.id == user_id))
+    user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(404, "User not found")
     return user
